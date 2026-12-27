@@ -5,6 +5,7 @@ import com.fs.starfarer.api.impl.campaign.intel.bar.PortsideBarData
 import com.fs.starfarer.api.impl.campaign.intel.bar.PortsideBarEvent
 import com.fs.starfarer.api.impl.campaign.intel.bar.events.BarEventManager
 import com.fs.starfarer.api.impl.campaign.intel.bar.events.BarEventManager.GenericBarEventCreator
+import kotlin.math.max
 
 /**
  * Keeps blacklisted bar quests out of the bar.
@@ -16,7 +17,8 @@ import com.fs.starfarer.api.impl.campaign.intel.bar.events.BarEventManager.Gener
  *
  * **That cooldown is the lever this mod pulls.** A blocked quest gets its cooldown pushed back to
  * [SUPPRESSION_DAYS] on every sweep, so it can never come up, and any offer it already made is
- * pulled off the shelf.
+ * pulled off the shelf. A cooldown that is already longer is left alone: the game retires its
+ * one-time missions by putting them on a practically endless one.
  *
  * The obvious alternative is to lift the creator out of the pool instead, which is what other mods
  * in this space do. It was rejected for two reasons, both about what happens *after* you change your
@@ -50,6 +52,9 @@ object BarEventBlocker {
      * inside a game month rather than leaving a save quietly poisoned.
      */
     private const val SUPPRESSION_DAYS = 30f
+
+    /** Market memory: the ids of the offers `BarCMD` last showed in that bar. */
+    private const val SHOWN_KEY = "\$BarCMD_shownEvents"
 
     private val log = Global.getLogger(BarEventBlocker::class.java)
 
@@ -94,8 +99,11 @@ object BarEventBlocker {
                 if (!blocked.contains(idOf(creator))) continue
                 held++
                 // set(), not add(): this has to be idempotent across sweeps, or a long campaign
-                // would pile a quarter day onto the same cooldown forever.
-                runCatching { cooldown.set(creator, SUPPRESSION_DAYS) }
+                // would pile a quarter day onto the same cooldown forever. And never shorter than
+                // what is there: a finished one-time mission would come back once unblocked.
+                runCatching {
+                    cooldown.set(creator, max(SUPPRESSION_DAYS, cooldown.getRemaining(creator)))
+                }
             }
         }
 
@@ -104,13 +112,16 @@ object BarEventBlocker {
         // the offer it made last session is still sitting in a bar.
         val data = runCatching { PortsideBarData.getInstance() }.getOrNull()
         var pulled = 0
+        val pulledIds = HashSet<String>()
         for (event in offered(manager, data)) {
             if (!isBlocked(manager, event, blocked)) continue
             pulled++
+            runCatching { event.barEventId }.getOrNull()?.let { pulledIds.add(it) }
             // Clears the offer and the manager's own timer for it in one call.
             runCatching { data?.removeEvent(event) }
             runCatching { manager.active.remove(event) }
         }
+        if (pulledIds.isNotEmpty()) runCatching { forgetShown(pulledIds) }
 
         // The manager's event-to-creator map keeps a stale key for anything pulled here, and its own
         // housekeeping sweeps those out on the next tick -- an event that is no longer active is
@@ -122,6 +133,20 @@ object BarEventBlocker {
     }
 
     // --- Helpers -------------------------------------------------------------------------------
+
+    /**
+     * Lets every bar that was showing one of [pulledIds] choose its offers again.
+     *
+     * A bar remembers the ids it showed and shows nothing else for 20 to 40 days, so without this a
+     * bar that lost an offer would stay short, or empty, until that list ran out.
+     */
+    private fun forgetShown(pulledIds: Set<String>) {
+        for (market in Global.getSector().economy.marketsCopy) {
+            val memory = market.memoryWithoutUpdate ?: continue
+            val shown = memory.get(SHOWN_KEY) as? List<*> ?: continue
+            if (shown.any { it in pulledIds }) memory.unset(SHOWN_KEY)
+        }
+    }
 
     private fun manager(): BarEventManager? {
         if (Global.getSector() == null) return null

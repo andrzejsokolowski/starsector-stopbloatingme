@@ -1,3 +1,7 @@
+Version 1.1.3 (2026-12-27)
+- Blocking a bar quest no longer shortens its cooldown. A finished one-time mission, such as the planetary shield or the AI core scientist, could be offered again after you unblocked it.
+- A bar that loses an offer to a block picks new ones right away, instead of staying short for up to 40 days.
+
 Version 1.1.2 (2026-12-10)
 - Now lists Starsector 0.98.5a-RC10 as its game version.
 
